@@ -1,4 +1,5 @@
 import os
+import asyncio
 from openai import AsyncOpenAI
 from dotenv import load_dotenv
 from telegram import Update
@@ -16,7 +17,7 @@ client = AsyncOpenAI(
 
 chat_histories = {}
 
-# --- YASAL METİNLER (Kodun içine gömüldü) ---
+# --- YASAL METİNLER ---
 GIZLILIK_METNI = """Gizlilik Politikası (Orion.AI)
 
 Bu Gizlilik Politikası, Telegram üzerinde çalışan Orion.AI botunun ("Bot") kullanıcı verilerini nasıl topladığını, kullandığını ve koruduğunu açıklar.
@@ -104,6 +105,7 @@ async def verilerimi_sil(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(
         "Merhaba! Ben Orion.AI. Size yardımcı olmaktan mutluluk duyarım.\n\n"
+        "Benimle konuşmak için lütfen mesajlarıma 'Yanıtla' (Reply) özelliğini kullanarak yazın.\n\n"
         "Yasal haklarınız ve bilgilendirmeler için:\n"
         "/gizlilik - Gizlilik Politikası\n"
         "/kvkk - KVKK Aydınlatma Metni\n"
@@ -112,17 +114,20 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text("Bana istediğiniz her şeyi sorabilirsiniz. Yasal metinler için /start yazabilirsiniz.")
+    await update.message.reply_text("Benimle konuşmak için mesajlarıma yanıt vererek yazabilirsiniz.")
 
 async def ai_response(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = update.effective_chat.id
     user_message = update.message.text
 
-    await update.message.reply_text("Düşünüyorum...")
+    # KURAL: Eğer mesaj doğrudan botun bir mesajına yanıt (reply) değilse, hiç cevap verme!
+    # "Düşünüyorum..." mesajı koddan tamamen kaldırıldı.
+    if not update.message.reply_to_message or update.message.reply_to_message.from_user.id != context.bot.id:
+        return 
 
     if chat_id not in chat_histories:
         chat_histories[chat_id] = [
-            {"role": "system", "content": "Sen Orion.AI adında, yardımcı ve profesyonel bir yapay zeka asistanısın."}
+            {"role": "system", "content": "Sen Orion.AI adında, yardımcı ve profesyonel bir yapay zeka asistanısın. ÇOK ÖNEMLİ KURAL: Yanıtlarını asla '1. Kısım', '2. Kısım', 'Devamı' şeklinde parçalara ayırma. Soru ne kadar uzun olursa olsun, cevabı tek bir bütün halinde, kesintisiz olarak ver. Kısa ve öz cevaplar vermeye çalış."}
         ]
     
     chat_histories[chat_id].append({"role": "user", "content": user_message})
@@ -130,14 +135,25 @@ async def ai_response(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     try:
         response = await client.chat.completions.create(
             model="openai/gpt-oss-120b",
-            messages=chat_histories[chat_id]
+            messages=chat_histories[chat_id],
+            max_tokens=1024  # Groq ücretsiz katman sınırlarına uygun
         )
         reply = response.choices[0].message.content
         chat_histories[chat_id].append({"role": "assistant", "content": reply})
-        await update.message.reply_text(reply)
+        
+        # Telegram'ın 4096 karakter sınırını aşmamak için güvenli gönderim
+        if len(reply) <= 4000:
+            await update.message.reply_text(reply)
+        else:
+            for i in range(0, len(reply), 4000):
+                await update.message.reply_text(reply[i:i+4000])
+                await asyncio.sleep(0.5)
 
     except Exception as e:
-        await update.message.reply_text("Şu an yanıt veremiyorum, lütfen birazdan tekrar deneyin.")
+        try:
+            await update.message.reply_text("Şu an yanıt veremiyorum, lütfen birazdan tekrar deneyin.")
+        except Exception:
+            pass
         print(f"\n--- GROQ HATASI ---\n{type(e).__name__}: {e}\n-------------------\n")
 
 def main() -> None:
@@ -152,7 +168,8 @@ def main() -> None:
     
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ai_response))
     
-    print("Orion.AI çalışıyor... Profesyonel mod aktif.")
+    # Bu yazı sunucu loglarında görünecek, böylece yeni kodun çalıştığını anlayacağız
+    print("YENI KOD CALISIYOR: Dusunuyorum yazisi kaldirildi ve yanitlama filtresi eklendi.")
     application.run_polling(close_loop=False)
 
 if __name__ == "__main__":
